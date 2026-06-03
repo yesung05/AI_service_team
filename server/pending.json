@@ -1,0 +1,30 @@
+[
+  {
+    "date": "2026-06-03",
+    "college": "컴퓨터공학부",
+    "department": "인공지능소프트웨어학과",
+    "studentId": "20242523",
+    "name": "이윤석",
+    "phone": "010-1234-5678",
+    "email": "jyslove05@gmail.com",
+    "item1": "보조배터리(Type C)",
+    "item2": "야구글러브",
+    "item3": "우산",
+    "item4": "축구공",
+    "pending_id": "20260603172935qdzv"
+  },
+  {
+    "date": "2026-06-03",
+    "college": "컴퓨터공학부",
+    "department": "인공지능소프트웨어학과",
+    "studentId": "20242523",
+    "name": "이윤석",
+    "phone": "010-1234-5678",
+    "email": "jyslove05@gmail.com",
+    "item1": "보조배터리(Type C)",
+    "item2": "야구글러브",
+    "item3": "우산",
+    "item4": "축구공",
+    "pending_id": "20260603173150oufl"
+  }
+]

@@ -1,0 +1,50 @@
+[
+  {
+    "date": "2026-06-03",
+    "college": "컴퓨터공학부",
+    "department": "인공지능소프트웨어학과",
+    "studentId": "20242523",
+    "name": "이윤석",
+    "phone": "010-1234-5678",
+    "email": "jyslove05@gmail.com",
+    "item1": "보조배터리(Type C)",
+    "item2": "야구글러브",
+    "item3": "우산",
+    "item4": "축구공",
+    "pending_id": "20260603172251evkf",
+    "rejected_at": "2026-06-03 17:30:46",
+    "reason": ""
+  },
+  {
+    "date": "2026-06-03",
+    "college": "컴퓨터공학부",
+    "department": "인공지능소프트웨어학과",
+    "studentId": "20241519",
+    "name": "조예성",
+    "phone": "010-8251-0345",
+    "email": "jyslove05@dongyang.ac.kr",
+    "item1": "보조배터리(8Pin)",
+    "item2": "축구공",
+    "item3": "배드민턴라켓",
+    "item4": "야구공",
+    "pending_id": "20260603171224ljws",
+    "rejected_at": "2026-06-03 17:30:42",
+    "reason": ""
+  },
+  {
+    "date": "2026-06-03",
+    "college": "생활환경공학부",
+    "department": "반도체전자공학과",
+    "studentId": "20262263",
+    "name": "김승태",
+    "phone": "010-1234-5678",
+    "email": "jyslove05@naver.com",
+    "item1": "보조배터리(8Pin)",
+    "item2": "",
+    "item3": "",
+    "item4": "",
+    "pending_id": "20260603143839lkvp",
+    "rejected_at": "2026-06-03 14:45:57",
+    "reason": ""
+  }
+]

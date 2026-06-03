@@ -1,0 +1,10 @@
+{
+  "auto_approve": false,
+  "auto_email_enabled": true,
+  "escalation_stage1_enabled": true,
+  "escalation_stage2_enabled": true,
+  "escalation_stage3_enabled": true,
+  "escalation_summary_enabled": false,
+  "escalation_summary_email": "",
+  "escalation_summary_time": "18:30"
+}
