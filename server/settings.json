@@ -1,10 +1,19 @@
 {
   "auto_approve": false,
   "auto_email_enabled": true,
+  "auto_email_time": "18:00",
   "escalation_stage1_enabled": true,
+  "escalation_stage1_time": "18:40",
   "escalation_stage2_enabled": true,
   "escalation_stage3_enabled": true,
-  "escalation_summary_enabled": false,
-  "escalation_summary_email": "",
-  "escalation_summary_time": "18:30"
+  "escalation_stage23_time": "11:00",
+  "weekly_summary_enabled": false,
+  "weekly_summary_email": "jyslove05@gmail.com",
+  "weekly_summary_day": "월",
+  "weekly_summary_time": "09:00",
+  "rental_open": false,
+  "rental_closed_reason": "대여 가능시간이 아닙니다",
+  "rental_auto_schedule": false,
+  "rental_open_time": "09:00",
+  "rental_close_time": "18:30"
 }

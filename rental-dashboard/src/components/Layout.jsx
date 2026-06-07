@@ -1,6 +1,6 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Package, ClipboardList, History, AlertTriangle, Webhook, Clock, CalendarDays, Settings as SettingsIcon, Menu } from 'lucide-react';
-import { useState } from 'react';
+import { LayoutDashboard, Package, ClipboardList, History, AlertTriangle, Webhook, Clock, CalendarDays, Settings as SettingsIcon, Menu, PowerOff } from 'lucide-react';
+import { useState, useEffect } from 'react';
 import { useRental } from '../context/RentalContext';
 
 const navItems = [
@@ -11,13 +11,29 @@ const navItems = [
   { to: '/unreturned', label: '미반납 관리', icon: AlertTriangle },
   { to: '/schedule', label: '당직 시간표', icon: CalendarDays },
   { to: '/late', label: '지각 관리', icon: Clock },
+  { to: '/rental-control', label: '대여 제어', icon: PowerOff },
   { to: '/settings', label: '설정', icon: SettingsIcon },
   { to: '/webhook', label: '웹훅 설정', icon: Webhook },
 ];
 
 export default function Layout({ children }) {
   const [open, setOpen] = useState(false);
+  const [rentalOpen, setRentalOpen] = useState(true);
   const { stats } = useRental();
+
+  useEffect(() => {
+    fetch('http://localhost:8000/api/rental-status')
+      .then(r => r.json())
+      .then(d => setRentalOpen(d.open))
+      .catch(() => {});
+
+    const es = new EventSource('http://localhost:8000/api/events');
+    es.addEventListener('rental_status', e => {
+      const d = JSON.parse(e.data);
+      setRentalOpen(d.open);
+    });
+    return () => es.close();
+  }, []);
 
   return (
     <div className="flex h-screen bg-gray-50 overflow-hidden">
@@ -62,6 +78,11 @@ export default function Layout({ children }) {
               {label === '미반납 관리' && stats.unreturned > 0 && (
                 <span className="ml-auto bg-red-100 text-red-700 text-xs font-semibold px-2 py-0.5 rounded-full">
                   {stats.unreturned}
+                </span>
+              )}
+              {label === '대여 제어' && (
+                <span className={`ml-auto text-xs font-bold px-2 py-0.5 rounded-full ${rentalOpen ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-600'}`}>
+                  {rentalOpen ? 'ON' : 'OFF'}
                 </span>
               )}
             </NavLink>

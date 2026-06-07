@@ -1,7 +1,70 @@
-import { useState } from 'react';
-import { RefreshCw, TrendingUp, Package, CheckCircle, AlertCircle, Clock, Phone, Mail, Send } from 'lucide-react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { RefreshCw, TrendingUp, Package, CheckCircle, AlertCircle, Clock, Phone, Mail, Send, Power } from 'lucide-react';
 import { useRental, getRentalItems } from '../context/RentalContext';
 import { calcReturnStatus, getDeadlineText } from '../utils/returnStatus';
+
+const API = 'http://localhost:8000';
+
+function RentalStatusCard() {
+  const [status, setStatus] = useState(null);
+  const statusRef = useRef(null);
+
+  const persist = useCallback(async (s) => {
+    await fetch(`${API}/api/rental-status`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(s),
+    }).catch(() => {});
+  }, []);
+
+  const toggle = useCallback(() => {
+    setStatus(prev => {
+      if (!prev) return prev;
+      const next = { ...prev, open: !prev.open };
+      statusRef.current = next;
+      persist(next);
+      return next;
+    });
+  }, [persist]);
+
+  useEffect(() => {
+    fetch(`${API}/api/rental-status`)
+      .then(r => r.json())
+      .then(d => { setStatus(d); statusRef.current = d; })
+      .catch(() => {});
+
+    const es = new EventSource(`${API}/api/events`);
+    es.addEventListener('rental_status', e => {
+      const d = JSON.parse(e.data);
+      setStatus(prev => prev ? { ...prev, open: d.open, ...(d.reason ? { reason: d.reason } : {}) } : prev);
+    });
+    return () => es.close();
+  }, []);
+
+  if (!status) return null;
+
+  return (
+    <div className={`flex items-center gap-3 rounded-xl border px-4 py-3 ${status.open ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+      <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${status.open ? 'bg-emerald-100' : 'bg-red-100'}`}>
+        <Power size={16} className={status.open ? 'text-emerald-600' : 'text-red-500'} />
+      </div>
+      <div className="flex-1 min-w-0">
+        <p className={`text-sm font-bold ${status.open ? 'text-emerald-800' : 'text-red-800'}`}>
+          대여 {status.open ? '가능' : '불가'}
+        </p>
+        {!status.open && (
+          <p className="text-xs text-red-600 truncate">{status.reason}</p>
+        )}
+      </div>
+      <button
+        onClick={toggle}
+        className={`relative w-12 h-6 rounded-full transition-colors duration-200 focus:outline-none shrink-0 ${status.open ? 'bg-emerald-500' : 'bg-gray-300'}`}
+      >
+        <span className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full shadow transition-transform duration-200 ${status.open ? 'translate-x-6' : 'translate-x-0'}`} />
+      </button>
+    </div>
+  );
+}
 
 function StatCard({ icon: Icon, label, value, color }) {
   const colors = {
@@ -117,6 +180,9 @@ export default function Dashboard() {
           </button>
         </div>
       </div>
+
+      {/* 대여 운영 상태 */}
+      <RentalStatusCard />
 
       {/* 통계 */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

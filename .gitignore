@@ -1,0 +1,30 @@
+# ── Python ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 가상환경 (PC마다 다름 — 커밋 금지)
+server/venv/
+venv/
+.venv/
+
+# 로그
+server/*.log
+*.log
+
+# ── Node / 프론트엔드 ──
+node_modules/
+rental-dashboard/node_modules/
+rental-dashboard/dist/
+dist/
+.vite/
+
+# ── 에디터 / OS ──
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 엑셀 임시 잠금 파일
+~$*.xls*

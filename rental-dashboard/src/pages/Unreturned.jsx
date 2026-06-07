@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle, Phone, Clock } from 'lucide-react';
+import { AlertTriangle, CheckCircle, Phone, Clock, Send } from 'lucide-react';
 import { useRental, getRentalItems } from '../context/RentalContext';
 import { calcReturnStatus, getDeadlineText } from '../utils/returnStatus';
 
@@ -11,6 +11,25 @@ export default function Unreturned() {
   const xRentals         = rentals.filter(r => r.status === 'X');
   const lateRentals      = rentals.filter(r => r.status === '△');
   const returnedRentals  = rentals.filter(r => r.status === 'O');
+  const [sending, setSending] = useState(false);
+  const [sendResult, setSendResult] = useState(null);
+
+  async function sendNow(stages) {
+    setSending(true);
+    try {
+      const res = await fetch('/api/escalation/send-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stages }),
+      });
+      const data = await res.json();
+      setSendResult(data);
+      setTimeout(() => setSendResult(null), 4000);
+    } catch (e) {
+      setSendResult({ ok: false, error: e.message });
+    }
+    setSending(false);
+  }
 
   function requestReturn(rental) {
     setConfirmTarget({ rental, status: calcReturnStatus(rental) });
@@ -30,6 +49,26 @@ export default function Unreturned() {
       <div>
         <h2 className="text-xl font-bold text-gray-900">미반납 관리</h2>
         <p className="text-sm text-gray-500 mt-0.5">반납 처리 시 현재 시각 기준으로 O / △ 자동 판정</p>
+      </div>
+
+      {/* 에스컬레이션 즉시 전송 */}
+      <div className="flex flex-wrap items-center gap-2 bg-white border border-gray-200 rounded-xl px-4 py-3">
+        <span className="text-sm font-medium text-gray-700 mr-1">연체 알림 즉시 발송:</span>
+        {[
+          { label: '1단계', stages: [1], color: 'bg-amber-500 hover:bg-amber-600' },
+          { label: '2·3단계', stages: [2,3], color: 'bg-red-500 hover:bg-red-600' },
+          { label: '전체', stages: [1,2,3], color: 'bg-gray-700 hover:bg-gray-800' },
+        ].map(btn => (
+          <button key={btn.label} onClick={() => sendNow(btn.stages)} disabled={sending}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-white rounded-lg text-xs font-semibold disabled:opacity-50 transition-colors ${btn.color}`}>
+            <Send size={11} /> {btn.label}
+          </button>
+        ))}
+        {sendResult && (
+          <span className={`text-xs font-medium px-2 py-1 rounded-lg ${sendResult.ok ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+            {sendResult.ok ? `✓ ${sendResult.sent}명 발송` : '발송 실패'}
+          </span>
+        )}
       </div>
 
       <div className="grid grid-cols-3 gap-3">

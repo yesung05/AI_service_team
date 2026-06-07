@@ -22,7 +22,7 @@ import email_template as et
 import schedule_service as sched
 import settings_service as cfg
 import escalation_service as esc
-from config import CORS_ORIGINS, WEBHOOK_SECRET, ZAPIER_EMAIL_WEBHOOK
+from config import CORS_ORIGINS, WEBHOOK_SECRET, ZAPIER_EMAIL_WEBHOOK, ZAPIER_ESCALATION_WEBHOOK, ZAPIER_WEEKLY_WEBHOOK
 
 # xlwings COM 객체는 스레드 고정(thread-affine).
 # 단일 스레드 executor를 사용해 모든 Excel 작업을 같은 스레드에서 실행.
@@ -67,14 +67,251 @@ async def _scheduled_email_job():
         print(f"[auto email] 오류: {e}")
 
 
+async def _send_escalation(stages: list, force: bool = False) -> int:
+    """지정 단계 대상자를 Zapier 에스컬레이션 웹훅으로 POST.
+    force=True 이면 설정 ON/OFF 무시하고 강제 발송 (즉시 전송 버튼용).
+    """
+    settings = cfg.load()
+    rentals  = await xl_run(xl.read_all_rentals)
+    overdue  = _get_overdue_rentals(rentals)
+    recipients = []
+
+    for stage in stages:
+        if not force and not settings.get(f"escalation_stage{stage}_enabled"):
+            continue
+        for r in overdue:
+            days = _days_overdue(r)
+            in_stage = (
+                (stage == 1 and 0 <= days < 1) or
+                (stage == 2 and 1 <= days < 3) or
+                (stage == 3 and days >= 3)
+            )
+            if in_stage and (force or not esc.already_sent(r.get("id"), stage)) and r.get("email"):
+                recipients.append(_to_email_payload(r, stage, days))
+
+    if not recipients:
+        return 0
+
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.post(
+            ZAPIER_ESCALATION_WEBHOOK,
+            json={"recipients": recipients},
+        )
+        resp.raise_for_status()
+
+    for p in recipients:
+        esc.mark_sent(p["rental_id"], p["stage"])
+
+    return len(recipients)
+
+
 async def _auto_mark_overdue_job():
-    """매일 18:40 — 당일 마감인데 아직 반납 안 한 항목을 X(미반납) 처리."""
+    """매일 18:40 — X 처리 + 1단계 에스컬레이션 발송."""
     try:
         updated = await xl_run(xl.sync_overdue)
         if updated:
             print(f"[18:40 auto X] {updated}건 미반납 처리됨")
     except Exception as e:
         print(f"[18:40 auto X] 오류: {e}")
+
+    try:
+        sent = await _send_escalation([1])
+        if sent:
+            print(f"[18:40 escalation] 1단계 {sent}명 발송")
+    except Exception as e:
+        print(f"[18:40 escalation] 오류: {e}")
+
+
+async def _escalation_morning_job():
+    """매일 09:00 — 2·3단계 에스컬레이션 발송."""
+    try:
+        sent = await _send_escalation([2, 3])
+        if sent:
+            print(f"[09:00 escalation] 2·3단계 {sent}명 발송")
+    except Exception as e:
+        print(f"[09:00 escalation] 오류: {e}")
+
+
+# ---------- 주간 브리핑 ----------
+
+_DAY_MAP = {"월":"mon","화":"tue","수":"wed","목":"thu","금":"fri","토":"sat","일":"sun"}
+
+
+async def _build_weekly_summary() -> dict:
+    from collections import Counter
+    from datetime import timedelta
+
+    _KO_WEEKDAY = ["월", "화", "수", "목", "금", "토", "일"]
+
+    now    = datetime.now()
+    cutoff = now - timedelta(days=7)
+    cutoff_str = cutoff.strftime("%Y-%m-%d")
+
+    rentals = await xl_run(xl.read_all_rentals)
+
+    prev_cutoff_str = (cutoff - timedelta(days=7)).strftime("%Y-%m-%d")
+    week      = [r for r in rentals if r.get("date", "") >= cutoff_str]
+    prev_week = [r for r in rentals if prev_cutoff_str <= r.get("date", "") < cutoff_str]
+
+    # ── 주간 반납 현황 ──────────────────────────────────────────
+    w_normal     = sum(1 for r in week if r.get("status") == "O")
+    w_late       = sum(1 for r in week if r.get("status") == "△")
+    w_unreturned = sum(1 for r in week if r.get("status") == "X")
+    w_active     = sum(1 for r in week if not r.get("status"))
+    w_total      = len(week)
+    returned     = w_normal + w_late
+    return_rate  = round(returned / w_total * 100, 1) if w_total else 0.0
+
+    # ── 전주 대비 ──────────────────────────────────────────────
+    p_total   = len(prev_week)
+    p_returned = sum(1 for r in prev_week if r.get("status") in ("O", "△"))
+    p_rate    = round(p_returned / p_total * 100, 1) if p_total else 0.0
+
+    def _delta(curr, prev):
+        return round(curr - prev, 1)
+
+    prev_week_comparison = {
+        "total":           p_total,
+        "return_rate_pct": p_rate,
+        "total_delta":     _delta(w_total, p_total),
+        "return_rate_delta": _delta(return_rate, p_rate),
+    }
+
+    # ── 전체 누적 현황 ──────────────────────────────────────────
+    all_total      = len(rentals)
+    all_unreturned = sum(1 for r in rentals if r.get("status") == "X")
+    all_active     = sum(1 for r in rentals if not r.get("status"))
+
+    # ── 물품별 대여/미반납 횟수 (주간) ─────────────────────────
+    item_rented:     Counter = Counter()
+    item_unreturned: Counter = Counter()
+    multi_item_count = 0
+    unique_renters: set = set()
+    for r in week:
+        items_in_row = [r.get(f"item{i}", "") for i in range(1, 5) if r.get(f"item{i}")]
+        item_rented.update(items_in_row)
+        if r.get("status") == "X":
+            item_unreturned.update(items_in_row)
+        if len(items_in_row) >= 2:
+            multi_item_count += 1
+        sid = r.get("studentId", "")
+        if sid:
+            unique_renters.add(sid)
+
+    top_items = [
+        {
+            "name":              n,
+            "rented":            item_rented[n],
+            "unreturned":        item_unreturned.get(n, 0),
+            "unreturned_rate_pct": round(item_unreturned.get(n, 0) / item_rented[n] * 100, 1),
+        }
+        for n, _ in item_rented.most_common()
+    ]
+
+    # ── 요일별 대여 건수 (주간, 7일 슬롯 모두 표시) ────────────
+    daily: dict[str, int] = {}
+    for i in range(7):
+        d = (cutoff + timedelta(days=i+1))
+        daily[d.strftime("%Y-%m-%d")] = 0
+    for r in week:
+        d = r.get("date", "")
+        if d in daily:
+            daily[d] += 1
+    daily_breakdown = [
+        {
+            "date":    d,
+            "weekday": _KO_WEEKDAY[datetime.strptime(d, "%Y-%m-%d").weekday()],
+            "count":   c,
+        }
+        for d, c in daily.items()
+    ]
+
+    # ── 학부/학과별 대여 건수 (주간) ───────────────────────────
+    dept_counter: Counter = Counter()
+    for r in week:
+        key = (r.get("college", "미입력"), r.get("department", "미입력"))
+        dept_counter[key] += 1
+    by_department = [
+        {"college": col, "department": dept, "count": c}
+        for (col, dept), c in dept_counter.most_common()
+    ]
+
+    # ── 책임자별 처리 건수 (주간) ──────────────────────────────
+    mgr_counter: Counter = Counter(
+        r.get("manager", "미지정") or "미지정" for r in week
+    )
+    by_manager = [
+        {"name": m, "count": c} for m, c in mgr_counter.most_common()
+    ]
+
+    # ── 현재 연체 단계별 현황 + 최대/평균 연체일 (전체 기준) ───
+    overdue_all = _get_overdue_rentals(rentals)
+    s1 = s2 = s3 = 0
+    overdue_days_list = []
+    for r in overdue_all:
+        days = _days_overdue(r)
+        overdue_days_list.append(days)
+        if days < 1:
+            s1 += 1
+        elif days < 3:
+            s2 += 1
+        else:
+            s3 += 1
+    max_overdue_days  = round(max(overdue_days_list), 1)  if overdue_days_list else 0.0
+    avg_overdue_days  = round(sum(overdue_days_list) / len(overdue_days_list), 1) if overdue_days_list else 0.0
+
+    return {
+        "period": {
+            "start":        cutoff_str,
+            "end":          now.strftime("%Y-%m-%d"),
+            "generated_at": now.strftime("%Y-%m-%dT%H:%M:%S"),
+        },
+        "week": {
+            "total":              w_total,
+            "unique_renters":     len(unique_renters),
+            "returned_normal":    w_normal,
+            "returned_late":      w_late,
+            "unreturned":         w_unreturned,
+            "active":             w_active,
+            "return_rate_pct":    return_rate,
+        },
+        "prev_week_comparison": prev_week_comparison,
+        "all_time": {
+            "total":            all_total,
+            "unreturned_x":     all_unreturned,
+            "currently_active": all_active,
+        },
+        "items": {
+            "top_items":               top_items,
+            "total_slots_used":        sum(item_rented.values()),
+            "multi_item_rental_count": multi_item_count,
+        },
+        "daily_breakdown": daily_breakdown,
+        "by_department":   by_department,
+        "by_manager":      by_manager,
+        "overdue_now": {
+            "stage1_under_1d":  s1,
+            "stage2_1to3d":     s2,
+            "stage3_over_3d":   s3,
+            "total":            s1 + s2 + s3,
+            "max_days":         max_overdue_days,
+            "avg_days":         avg_overdue_days,
+        },
+    }
+
+
+async def _weekly_summary_job():
+    s = cfg.load()
+    if not s.get("weekly_summary_enabled"):
+        return
+    try:
+        data = await _build_weekly_summary()
+        payload = {"to": s.get("weekly_summary_email", ""), "data": data}
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(ZAPIER_WEEKLY_WEBHOOK, json=payload)
+        print("[weekly summary] 발송 완료")
+    except Exception as e:
+        print(f"[weekly summary] 오류: {e}")
 
 
 @asynccontextmanager
@@ -89,6 +326,30 @@ async def lifespan(app):
         _auto_mark_overdue_job,
         CronTrigger(hour=18, minute=40),
         id="auto_mark_overdue",
+        replace_existing=True,
+    )
+    _scheduler.add_job(
+        _escalation_morning_job,
+        CronTrigger(hour=9, minute=0),
+        id="escalation_morning",
+        replace_existing=True,
+    )
+    _scheduler.add_job(
+        _weekly_summary_job,
+        CronTrigger(day_of_week="mon", hour=9, minute=0),
+        id="weekly_summary",
+        replace_existing=True,
+    )
+    _scheduler.add_job(
+        _rental_auto_open_job,
+        CronTrigger(hour=9, minute=0),
+        id="rental_auto_open",
+        replace_existing=True,
+    )
+    _scheduler.add_job(
+        _rental_auto_close_job,
+        CronTrigger(hour=18, minute=30),
+        id="rental_auto_close",
         replace_existing=True,
     )
     _scheduler.start()
@@ -312,6 +573,70 @@ async def get_items():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/item-code-stats")
+async def item_code_stats():
+    """각 물품 코드별 누적 대여 횟수 집계."""
+    try:
+        rentals = await xl_run(xl.read_all_rentals)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    counts: dict[str, int] = {}
+    for r in rentals:
+        for i in range(1, 5):
+            code = r.get(f"itemCode{i}", "")
+            if code:
+                counts[code] = counts.get(code, 0) + 1
+    return counts
+
+
+@app.get("/api/recommend-code")
+async def recommend_code(item: str):
+    """
+    특정 물품명에 대해 누적 대여 횟수가 가장 적고 현재 대여 가능한 코드 1개 추천.
+    반환: { code, count, all: [{code, count, available}] }
+    """
+    try:
+        rentals = await xl_run(xl.read_all_rentals)
+        items   = await xl_run(xl.read_items)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    # 누적 대여 횟수
+    counts: dict[str, int] = {}
+    for r in rentals:
+        for i in range(1, 5):
+            code = r.get(f"itemCode{i}", "")
+            if code:
+                counts[code] = counts.get(code, 0) + 1
+
+    # 현재 대여 중인 코드 (반납 완료·거절 제외)
+    rented: set[str] = set()
+    for r in rentals:
+        if r.get("status") in ("O", "△"):
+            continue
+        for i in range(1, 5):
+            code = r.get(f"itemCode{i}", "")
+            if code:
+                rented.add(code)
+
+    available_codes = _get_available_codes(item, items, rented)
+
+    # 해당 카테고리의 전체 코드 목록 (가용 여부 포함)
+    base = _strip(item)
+    cat  = next((c for c in items if _strip(c) == base or base in _strip(c) or _strip(c) in base), None)
+    all_codes = [
+        {"code": code, "count": counts.get(code, 0), "available": code in available_codes}
+        for code in (items.get(cat, []) if cat else [])
+    ]
+
+    if not available_codes:
+        return {"code": None, "count": 0, "reason": "재고 없음", "all": all_codes}
+
+    best = min(available_codes, key=lambda c: counts.get(c, 0))
+    return {"code": best, "count": counts.get(best, 0), "all": all_codes}
+
+
 @app.get("/api/managers")
 async def get_managers():
     try:
@@ -322,6 +647,96 @@ async def get_managers():
 
 # ---------- 설정 ----------
 
+def _parse_hm(t: str, default_h: int, default_m: int):
+    try:
+        h, m = map(int, t.split(':'))
+        return h, m
+    except Exception:
+        return default_h, default_m
+
+
+async def _rental_auto_open_job():
+    s = cfg.load()
+    if not s.get("rental_auto_schedule", False):
+        return
+    s["rental_open"] = True
+    cfg.save(s)
+    await _broadcast("rental_status", {"open": True, "reason": ""})
+    print("[rental schedule] 대여 자동 시작")
+
+
+async def _rental_auto_close_job():
+    s = cfg.load()
+    if not s.get("rental_auto_schedule", False):
+        return
+    s["rental_open"] = False
+    cfg.save(s)
+    reason = s.get("rental_closed_reason", "대여 가능시간이 아닙니다")
+    await _broadcast("rental_status", {"open": False, "reason": reason})
+    print("[rental schedule] 대여 자동 종료")
+
+
+def _reschedule_jobs(s: dict):
+    """settings 저장 시 스케줄 재설정."""
+    h, m = _parse_hm(s.get("auto_email_time", "18:00"), 18, 0)
+    _scheduler.reschedule_job("daily_return_email", trigger=CronTrigger(hour=h, minute=m))
+
+    h, m = _parse_hm(s.get("escalation_stage1_time", "18:40"), 18, 40)
+    _scheduler.reschedule_job("auto_mark_overdue", trigger=CronTrigger(hour=h, minute=m))
+
+    h, m = _parse_hm(s.get("escalation_stage23_time", "09:00"), 9, 0)
+    _scheduler.reschedule_job("escalation_morning", trigger=CronTrigger(hour=h, minute=m))
+
+    h, m  = _parse_hm(s.get("weekly_summary_time", "09:00"), 9, 0)
+    day   = _DAY_MAP.get(s.get("weekly_summary_day", "월"), "mon")
+    _scheduler.reschedule_job("weekly_summary", trigger=CronTrigger(day_of_week=day, hour=h, minute=m))
+
+    h, m = _parse_hm(s.get("rental_open_time", "09:00"), 9, 0)
+    _scheduler.reschedule_job("rental_auto_open", trigger=CronTrigger(hour=h, minute=m))
+
+    h, m = _parse_hm(s.get("rental_close_time", "18:30"), 18, 30)
+    _scheduler.reschedule_job("rental_auto_close", trigger=CronTrigger(hour=h, minute=m))
+
+
+@app.get("/api/rental-status")
+def get_rental_status():
+    s = cfg.load()
+    return {
+        "open":           s.get("rental_open", True),
+        "reason":         s.get("rental_closed_reason", "대여 가능시간이 아닙니다"),
+        "auto_schedule":  s.get("rental_auto_schedule", False),
+        "open_time":      s.get("rental_open_time", "09:00"),
+        "close_time":     s.get("rental_close_time", "18:30"),
+    }
+
+
+@app.put("/api/rental-status")
+async def update_rental_status_endpoint(request: Request):
+    raw = await request.body()
+    body = json.loads(raw.decode("utf-8"))
+    s = cfg.load()
+    # 프론트엔드의 짧은 키 → 내부 저장 키 매핑
+    key_map = {
+        "open":          "rental_open",
+        "reason":        "rental_closed_reason",
+        "auto_schedule": "rental_auto_schedule",
+        "open_time":     "rental_open_time",
+        "close_time":    "rental_close_time",
+    }
+    for front_key, store_key in key_map.items():
+        if front_key in body:
+            s[store_key] = body[front_key]
+    cfg.save(s)
+    try:
+        _reschedule_jobs(s)
+    except Exception:
+        pass
+    open_now = s.get("rental_open", True)
+    reason   = s.get("rental_closed_reason", "대여 가능시간이 아닙니다")
+    await _broadcast("rental_status", {"open": open_now, "reason": reason if not open_now else ""})
+    return {"ok": True, "open": open_now}
+
+
 @app.get("/api/settings")
 def get_settings():
     return cfg.load()
@@ -331,6 +746,10 @@ def get_settings():
 async def update_settings(request: Request):
     body = await request.json()
     cfg.save(body)
+    try:
+        _reschedule_jobs(body)
+    except Exception:
+        pass   # 스케줄러 미시작 상태(테스트 환경)에서는 무시
     return {"ok": True}
 
 
@@ -474,12 +893,17 @@ async def zapier_webhook(request: Request, x_webhook_secret: Optional[str] = Hea
 
     # pending에 저장만 — 판단은 Zapier+ChatGPT가 별도 엔드포인트로 처리
     pending_id = ps.add(pending_data)
+    s = cfg.load()
+    rental_open   = s.get("rental_open", True)
+    closed_reason = s.get("rental_closed_reason", "대여 가능시간이 아닙니다")
     return {
-        "ok":         True,
-        "pending_id": pending_id,
-        "name":       pending_data.get("name", ""),
-        "student_id": pending_data.get("studentId", ""),
-        "items":      [i for i in items if i],
+        "ok":           True,
+        "pending_id":   pending_id,
+        "name":         pending_data.get("name", ""),
+        "student_id":   pending_data.get("studentId", ""),
+        "items":        [i for i in items if i],
+        "rental_open":  rental_open,
+        "closed_reason": closed_reason if not rental_open else "",
     }
 
 
@@ -1031,6 +1455,30 @@ def _to_email_payload(rental: dict, stage: int, days: float) -> dict:
     }
 
 
+@app.post("/api/escalation/send-now")
+async def escalation_send_now(request: Request):
+    """즉시 전송 — 대시보드 버튼에서 호출.
+    Body: { "stages": [1,2,3] }  — 생략 시 현재 시각 기준 자동 선택.
+    """
+    raw = await request.body()
+    try:
+        body = json.loads(raw) if raw else {}
+    except Exception:
+        body = {}
+
+    stages = body.get("stages")
+    if not stages:
+        # 시각 기준 자동 선택
+        hour = datetime.now().hour
+        stages = [1] if hour >= 18 else [2, 3]
+
+    try:
+        sent = await _send_escalation(stages, force=True)
+        return {"ok": True, "sent": sent, "stages": stages}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.get("/api/escalation/pending")
 async def escalation_pending(stage: int = 1):
     """
@@ -1212,6 +1660,20 @@ async def inventory_status():
         "categories": categories,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
     }
+
+
+@app.post("/api/weekly-summary/send-now")
+async def weekly_summary_send_now():
+    """주간 브리핑 즉시 발송."""
+    try:
+        s = cfg.load()
+        data = await _build_weekly_summary()
+        payload = {"to": s.get("weekly_summary_email", ""), "data": data}
+        async with httpx.AsyncClient(timeout=15) as client:
+            await client.post(ZAPIER_WEEKLY_WEBHOOK, json=payload)
+        return {"ok": True, "period": data["period"]}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/api/health")

@@ -6,14 +6,24 @@ SETTINGS_FILE = Path(__file__).parent / "settings.json"
 _lock = threading.Lock()
 
 DEFAULTS = {
-    "auto_approve":              False,   # 자동 승인 On/Off
-    "auto_email_enabled":        False,   # 18:00 반납 안내 이메일 자동 발송
-    "escalation_stage1_enabled": False,   # 연체 1단계 알림 (당일 18:40)
-    "escalation_stage2_enabled": False,   # 연체 2단계 알림 (다음날 09:00)
-    "escalation_stage3_enabled": False,   # 연체 3단계 알림 (3일+ 초과)
-    "escalation_summary_enabled": False,  # 관리자 연체 요약 이메일
-    "escalation_summary_email":   "",     # 요약 이메일 수신 주소
-    "escalation_summary_time":    "18:30", # 요약 발송 시각 (HH:MM)
+    "auto_approve":              False,    # 자동 승인 에이전트
+    "auto_email_enabled":        False,    # 반납 안내 이메일 자동 발송
+    "auto_email_time":           "18:00",  # 반납 안내 발송 시각
+    "escalation_stage1_enabled": False,    # 연체 1단계 알림
+    "escalation_stage1_time":    "18:40",  # 1단계 발송 시각
+    "escalation_stage2_enabled": False,    # 연체 2단계 알림
+    "escalation_stage3_enabled": False,    # 연체 3단계 알림
+    "escalation_stage23_time":   "09:00",  # 2·3단계 발송 시각
+    "weekly_summary_enabled":    False,    # 주간 브리핑 이메일
+    "weekly_summary_email":      "",       # 수신 이메일 주소
+    "weekly_summary_day":        "월",     # 발송 요일 (월~일)
+    "weekly_summary_time":       "09:00",  # 발송 시각
+    # 대여 운영 상태
+    "rental_open":               True,     # 현재 대여 가능 여부
+    "rental_closed_reason":      "대여 가능시간이 아닙니다",  # 중단 사유
+    "rental_auto_schedule":      False,    # 자동 시간 스케줄 사용 여부
+    "rental_open_time":          "09:00",  # 자동 시작 시각
+    "rental_close_time":         "18:30",  # 자동 종료 시각
 }
 
 
@@ -30,7 +40,8 @@ def load() -> dict:
 
 def save(settings: dict) -> None:
     with _lock:
-        merged = {**DEFAULTS, **settings}
+        # DEFAULTS 키만 저장 (불필요한 구형 키 자동 제거)
+        merged = {k: settings.get(k, v) for k, v in DEFAULTS.items()}
         SETTINGS_FILE.write_text(
             json.dumps(merged, ensure_ascii=False, indent=2),
             encoding="utf-8",

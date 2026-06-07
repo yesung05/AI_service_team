@@ -51,7 +51,15 @@ def _open_book():
     # 없으면 숨김 앱으로 새로 열기 (창 없음, 읽기 전용 방지)
     hidden_app = xw.App(visible=False)
     hidden_app.display_alerts = False
-    book = hidden_app.books.open(EXCEL_PATH, read_only=False)
+    try:
+        book = hidden_app.books.open(EXCEL_PATH, read_only=False)
+    except Exception:
+        # open 실패(파일 없음 등) 시 방금 띄운 앱을 반드시 정리 → 고아 Excel 누적 방지
+        try:
+            hidden_app.quit()
+        except Exception:
+            pass
+        raise
     return book, True    # 열었으므로 작업 후 닫아야 함
 
 
