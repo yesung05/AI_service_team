@@ -1,4 +1,4 @@
-"""요일별 당직 시간표 — schedule.json"""
+"""요일별 당직 시간표 — schedule.json (JSON 저장소; Excel 연동은 main.py에서 xl_run으로 처리)"""
 import json, threading
 from pathlib import Path
 
@@ -16,7 +16,6 @@ def load() -> dict:
         if SCHEDULE_FILE.exists():
             try:
                 data = json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
-                # 누락된 요일 보정
                 for day in DAYS:
                     data.setdefault(day, [])
                 return data

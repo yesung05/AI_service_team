@@ -28,3 +28,7 @@ Thumbs.db
 
 # 엑셀 임시 잠금 파일
 ~$*.xls*
+
+# 환경변수 (API 키 등 민감 정보)
+.env
+server/.env

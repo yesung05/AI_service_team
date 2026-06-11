@@ -24,6 +24,11 @@ DEFAULTS = {
     "rental_auto_schedule":      False,    # 자동 시간 스케줄 사용 여부
     "rental_open_time":          "09:00",  # 자동 시작 시각
     "rental_close_time":         "18:30",  # 자동 종료 시각
+    # 방문 예약
+    "reservation_enabled":       True,     # 예약 시스템 ON/OFF
+    "reservation_start_hour":    9,        # 예약 가능 시작 시간 (9 = 09:00)
+    "reservation_end_hour":      18,       # 예약 가능 종료 시간 (마지막 슬롯 17:00~18:00)
+    "reservation_max_per_slot":  1,        # 슬롯당 최대 예약 수
 }
 
 

@@ -164,6 +164,67 @@ export default function Settings() {
         </div>
       </div>
 
+      {/* 방문 예약 */}
+      <div>
+        <h3 className="text-sm font-bold text-gray-700 mb-3 flex items-center gap-2">
+          <span className="bg-sky-100 text-sky-700 text-xs px-2 py-0.5 rounded-full font-semibold">방문 예약</span>
+          카카오 챗봇 방문 예약 시스템
+        </h3>
+        <div className="bg-white rounded-2xl border border-gray-200 px-5 py-4 space-y-4">
+          <div className="flex items-center gap-4">
+            <div className="flex-1 min-w-0">
+              <p className="font-semibold text-gray-900 text-sm mb-0.5">방문 예약 시스템 활성화</p>
+              <p className="text-xs text-gray-500">OFF 시 웹훅으로 예약 요청이 와도 "현재 예약을 받지 않습니다" 응답을 반환합니다.</p>
+            </div>
+            <Toggle value={!!settings.reservation_enabled} onChange={v => change('reservation_enabled', v)} />
+          </div>
+
+          <div className="space-y-3 pt-2 border-t border-gray-100">
+            <div className="flex gap-6 flex-wrap items-end">
+              <div>
+                <label className="text-xs font-semibold text-gray-600 block mb-1">예약 시작 시간</label>
+                <select
+                  value={settings.reservation_start_hour ?? 9}
+                  onChange={e => change('reservation_start_hour', Number(e.target.value))}
+                  className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                >
+                  {Array.from({ length: 24 }, (_, i) => (
+                    <option key={i} value={i}>{String(i).padStart(2, '0')}:00</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-gray-600 block mb-1">예약 종료 시간</label>
+                <select
+                  value={settings.reservation_end_hour ?? 18}
+                  onChange={e => change('reservation_end_hour', Number(e.target.value))}
+                  className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                >
+                  {Array.from({ length: 24 }, (_, i) => (
+                    <option key={i} value={i}>{String(i).padStart(2, '0')}:00</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-gray-600 block mb-1">슬롯당 최대 예약</label>
+                <select
+                  value={settings.reservation_max_per_slot ?? 1}
+                  onChange={e => change('reservation_max_per_slot', Number(e.target.value))}
+                  className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                >
+                  {[1, 2, 3, 4, 5].map(n => (
+                    <option key={n} value={n}>{n}명</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <p className="text-xs text-gray-400">
+              예) 시작 09:00 / 종료 18:00 → 09:00~17:00 슬롯 9개 운영
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* 주간 브리핑 */}
       <div>
         <h3 className="text-sm font-bold text-gray-700 mb-3 flex items-center gap-2">

@@ -22,7 +22,8 @@ import email_template as et
 import schedule_service as sched
 import settings_service as cfg
 import escalation_service as esc
-from config import CORS_ORIGINS, WEBHOOK_SECRET, ZAPIER_EMAIL_WEBHOOK, ZAPIER_ESCALATION_WEBHOOK, ZAPIER_WEEKLY_WEBHOOK
+import reservation_service as resv
+from config import CORS_ORIGINS, WEBHOOK_SECRET, ZAPIER_EMAIL_WEBHOOK, ZAPIER_ESCALATION_WEBHOOK, ZAPIER_WEEKLY_WEBHOOK, OPENAI_API_KEY
 
 # xlwings COM 객체는 스레드 고정(thread-affine).
 # 단일 스레드 executor를 사용해 모든 Excel 작업을 같은 스레드에서 실행.
@@ -316,6 +317,8 @@ async def _weekly_summary_job():
 
 @asynccontextmanager
 async def lifespan(app):
+    # 이전 실행이 강제 종료되며 남았을 수 있는 Excel 잠금 파일(~$...) 정리
+    xl.cleanup_stale_lock()
     _scheduler.add_job(
         _scheduled_email_job,
         CronTrigger(hour=18, minute=0),
@@ -355,6 +358,8 @@ async def lifespan(app):
     _scheduler.start()
     yield
     _scheduler.shutdown(wait=False)
+    # 정상 종료 시 서버가 연 숨김 Excel을 닫는다(강제 종료는 Job Object가 담당).
+    xl.shutdown()
 
 
 app = FastAPI(title="한울타리 빌려드립니다 API", version="1.0.0", lifespan=lifespan)
@@ -437,6 +442,67 @@ class NewRental(BaseModel):
     manager: Optional[str] = ""
     status: Optional[str] = ""
     notes: Optional[str] = ""
+
+
+class ScanRequest(BaseModel):
+    image: str           # base64 JPEG
+    valid_codes: list[str] = []
+
+
+# ---------- 배치 초기 로드 ----------
+
+@app.get("/api/init-data")
+async def get_init_data():
+    """페이지 초기 로드용 — Excel 전체를 한 번만 열어 모든 데이터를 일괄 반환."""
+    try:
+        excel_data = await xl_run(xl.read_all)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    settings_data = cfg.load()
+    pending_data  = ps.get_all()
+    rejected_data = rs.get_all()
+    return {
+        "rentals":   excel_data["rentals"],
+        "items":     excel_data["items"],
+        "managers":  excel_data["managers"],
+        "lateList":  excel_data["late_list"],
+        "pending":   pending_data,
+        "rejected":  rejected_data,
+        "settings":  settings_data,
+    }
+
+
+# ---------- Excel 직접 편집 ----------
+
+@app.get("/api/excel/sheets")
+async def excel_list_sheets():
+    try:
+        return await xl_run(xl.list_sheets)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/excel/sheet/{sheet_name}")
+async def excel_get_sheet(sheet_name: str):
+    try:
+        return await xl_run(xl.read_sheet_raw, sheet_name)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.put("/api/excel/sheet/{sheet_name}")
+async def excel_put_sheet(sheet_name: str, request: Request):
+    body = await request.json()
+    rows = body.get("rows", [])
+    try:
+        await xl_run(xl.write_sheet_raw, sheet_name, rows)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True}
 
 
 # ---------- Rental endpoints ----------
@@ -571,6 +637,42 @@ async def get_items():
         return await xl_run(xl.read_items)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/items/add-code")
+async def add_item_code(request: Request):
+    """카테고리에 코드 추가 (카테고리가 없으면 생성). body: {category, code}"""
+    body = await request.json()
+    category = (body.get("category") or "").strip()
+    code     = (body.get("code")     or "").strip()
+    if not category:
+        raise HTTPException(status_code=400, detail="카테고리를 입력하세요")
+    if not code:
+        raise HTTPException(status_code=400, detail="코드를 입력하세요")
+    try:
+        await xl_run(xl.add_item_code, category, code)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True}
+
+
+@app.post("/api/items/remove-code")
+async def delete_item_code(request: Request):
+    """카테고리에서 코드 삭제. body: {category, code}"""
+    body = await request.json()
+    category = (body.get("category") or "").strip()
+    code     = (body.get("code")     or "").strip()
+    if not category or not code:
+        raise HTTPException(status_code=400, detail="category, code 필요")
+    try:
+        await xl_run(xl.delete_item_code, category, code)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True}
 
 
 @app.get("/api/item-code-stats")
@@ -1384,14 +1486,24 @@ async def send_return_notice(request: Request):
 # ---------- 당직 시간표 ----------
 
 @app.get("/api/schedule")
-def get_schedule():
-    return sched.load()
+async def get_schedule():
+    # Excel COM은 전용 스레드에서만 안전 → xl_run 사용
+    try:
+        data = await xl_run(xl.read_manager_schedule)
+        sched.save(data)   # JSON도 최신 상태 유지
+        return data
+    except Exception:
+        return sched.load()
 
 
 @app.put("/api/schedule")
 async def update_schedule(request: Request):
     body = await request.json()
     sched.save(body)
+    try:
+        await xl_run(xl.write_manager_schedule, body)
+    except Exception:
+        pass
     return {"ok": True}
 
 
@@ -1676,6 +1788,166 @@ async def weekly_summary_send_now():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.post("/api/scan-item-code")
+async def scan_item_code(body: ScanRequest):
+    """GPT-4o Vision으로 물품 라벨 이미지에서 코드 인식."""
+    if not OPENAI_API_KEY:
+        raise HTTPException(status_code=500, detail="OPENAI_API_KEY가 설정되지 않았습니다.")
+
+    codes_hint = ", ".join(body.valid_codes[:30]) if body.valid_codes else "없음"
+    prompt = (
+        f"이 물품 라벨 이미지에서 물품 코드를 읽어주세요.\n\n"
+        f"가능한 코드 목록: {codes_hint}\n\n"
+        "규칙:\n"
+        "1. 이미지에서 물품 코드 텍스트를 찾아 정확히 반환하세요.\n"
+        "2. 가능한 코드 목록에 있는 코드와 일치하면 그 코드를 반환하세요.\n"
+        "3. 대소문자 차이나 사소한 오차가 있으면 목록에서 가장 가까운 코드를 반환하세요.\n"
+        "4. 코드를 전혀 찾을 수 없으면 NONE 을 반환하세요.\n"
+        "5. 코드 텍스트만 반환하세요. 다른 설명 없이."
+    )
+
+    headers = {
+        "Authorization": f"Bearer {OPENAI_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": "gpt-4o",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{body.image}",
+                            "detail": "low",
+                        },
+                    },
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ],
+        "max_tokens": 30,
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            resp = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                json=payload,
+                headers=headers,
+            )
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(status_code=502, detail=f"OpenAI 오류: {e.response.text}")
+
+    raw = resp.json()["choices"][0]["message"]["content"].strip()
+
+    if raw.upper() == "NONE":
+        return {"code": None, "raw": raw}
+
+    # valid_codes 중 대소문자 무시 매칭
+    if body.valid_codes:
+        matched = next((c for c in body.valid_codes if c.lower() == raw.lower()), None)
+        if matched:
+            return {"code": matched, "raw": raw}
+
+    return {"code": raw, "raw": raw}
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "time": datetime.now().isoformat()}
+
+
+# ---------- 방문 예약 ----------
+
+@app.post("/api/webhook/visit-reservation")
+async def visit_reservation_webhook(request: Request):
+    """카카오 챗봇 → Zapier → 서버 웹훅. 예약 처리 후 결과 반환."""
+    raw = await request.body()
+    try:
+        body = json.loads(raw)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+
+    s = cfg.load()
+    if not s.get("reservation_enabled", True):
+        return {"ok": False, "message": "현재 방문 예약을 받지 않습니다."}
+
+    name       = str(body.get("name", "")).strip()
+    student_id = str(body.get("student_id", "")).strip()
+    department = str(body.get("department", "")).strip()
+    email      = str(body.get("email", "")).strip()
+    date       = str(body.get("date", "")).strip()
+    try:
+        hour = int(body.get("hour", -1))
+    except (TypeError, ValueError):
+        hour = -1
+
+    if not name:
+        return {"ok": False, "message": "이름을 입력해 주세요."}
+    if not date:
+        return {"ok": False, "message": "날짜를 입력해 주세요."}
+    if hour < 0:
+        return {"ok": False, "message": "시간을 입력해 주세요."}
+
+    start_h = s.get("reservation_start_hour", 9)
+    end_h   = s.get("reservation_end_hour", 18)
+    if not (start_h <= hour < end_h):
+        return {
+            "ok": False,
+            "message": f"예약 가능 시간은 {start_h:02d}:00~{end_h:02d}:00 입니다.",
+        }
+
+    max_per_slot = s.get("reservation_max_per_slot", 1)
+    current_count = resv.count_for_slot(date, hour)
+    if current_count >= max_per_slot:
+        return {"ok": False, "message": f"해당 시간대({hour:02d}:00)는 이미 마감되었습니다."}
+
+    data = {
+        "name":       name,
+        "student_id": student_id,
+        "department": department,
+        "email":      email,
+        "date":       date,
+        "hour":       hour,
+    }
+    slot_id = resv.add(data)
+    await _broadcast("new_reservation", {"slot_id": slot_id, **data})
+    return {
+        "ok":      True,
+        "slot_id": slot_id,
+        "message": f"{date} {hour:02d}:00 방문 예약이 완료되었습니다.",
+    }
+
+
+@app.get("/api/reservations")
+def get_reservations(date: str = ""):
+    if date:
+        return resv.get_by_date(date)
+    return resv.get_all()
+
+
+@app.get("/api/reservations/slots")
+def get_reservation_slots(date: str):
+    """날짜별 전체 슬롯 상태 반환 (빈 슬롯 포함)."""
+    s = cfg.load()
+    start_h = s.get("reservation_start_hour", 9)
+    end_h   = s.get("reservation_end_hour", 18)
+    bookings = {r["hour"]: r for r in resv.get_by_date(date)}
+    slots = []
+    for h in range(start_h, end_h):
+        if h in bookings:
+            slots.append({"hour": h, "available": False, "reservation": bookings[h]})
+        else:
+            slots.append({"hour": h, "available": True, "reservation": None})
+    return slots
+
+
+@app.delete("/api/reservations/{slot_id}")
+def delete_reservation(slot_id: str):
+    found = resv.remove(slot_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="예약을 찾을 수 없습니다.")
+    return {"ok": True}

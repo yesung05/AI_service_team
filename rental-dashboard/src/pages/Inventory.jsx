@@ -1,5 +1,8 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Search, Package, CheckCircle, AlertCircle, Star, BarChart2 } from 'lucide-react';
+import {
+  Search, Package, CheckCircle, AlertCircle, Star, BarChart2,
+  Plus, X, Trash2, Loader2,
+} from 'lucide-react';
 import { useRental } from '../context/RentalContext';
 
 const API = 'http://localhost:8000';
@@ -20,19 +23,231 @@ function getLastRenter(code, rentals) {
   ).at(-1) ?? null;
 }
 
+// ── AddItemModal ────────────────────────────────────────────────────────────
+// 기존 코드들에서 prefix-NNN 패턴의 최대 번호 추출 → 다음 시작 번호 반환
+function getNextStartNum(prefix, existingCodes) {
+  const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)$`, 'i');
+  let max = 0;
+  for (const c of existingCodes) {
+    const m = c.match(re);
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  }
+  return max + 1;
+}
+
+function generateCodes(prefix, count, startNum, padLen) {
+  return Array.from({ length: count }, (_, i) =>
+    `${prefix}-${String(startNum + i).padStart(padLen, '0')}`
+  );
+}
+
+function AddItemModal({ categories, itemsMap, onClose, onSuccess }) {
+  const [catMode,  setCatMode]  = useState(categories.length > 0 ? 'existing' : 'new');
+  const [selCat,   setSelCat]   = useState(categories[0] ?? '');
+  const [newCat,   setNewCat]   = useState('');
+  const [prefix,   setPrefix]   = useState('');
+  const [count,    setCount]    = useState(1);
+  const [startNum, setStartNum] = useState(1);
+  const [padLen,   setPadLen]   = useState(3);   // 자릿수 (001, 01, 1 ...)
+  const [loading,  setLoading]  = useState(false);
+  const [error,    setError]    = useState('');
+
+  const category    = catMode === 'new' ? newCat.trim() : selCat;
+  const existingCodes = (catMode === 'existing' && itemsMap[selCat]) ? itemsMap[selCat] : [];
+
+  // 카테고리/접두사 바뀌면 시작 번호 자동 감지
+  useEffect(() => {
+    if (prefix.trim()) {
+      setStartNum(getNextStartNum(prefix.trim(), existingCodes));
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selCat, prefix]);
+
+  const preview = useMemo(() => {
+    if (!prefix.trim() || count < 1) return [];
+    return generateCodes(prefix.trim(), Math.min(count, 50), startNum, padLen);
+  }, [prefix, count, startNum, padLen]);
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError('');
+    if (!category)       { setError('카테고리를 입력하세요.'); return; }
+    if (!prefix.trim())  { setError('코드 접두사를 입력하세요.'); return; }
+    if (count < 1)       { setError('개수는 1 이상이어야 합니다.'); return; }
+
+    const codes = generateCodes(prefix.trim(), count, startNum, padLen);
+    setLoading(true);
+    let lastErr = '';
+    for (const code of codes) {
+      try {
+        const res = await fetch(`${API}/api/items/add-code`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ category, code }),
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          lastErr = d.detail || `오류 (${res.status})`;
+        }
+      } catch {
+        lastErr = '서버 연결 실패';
+      }
+    }
+    setLoading(false);
+    if (lastErr) { setError(lastErr); return; }
+    onSuccess();
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col">
+        {/* 헤더 */}
+        <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200 shrink-0">
+          <div className="flex items-center gap-2">
+            <Plus size={16} className="text-blue-600" />
+            <h3 className="font-bold text-gray-900">물품 추가</h3>
+          </div>
+          <button onClick={onClose} className="p-1.5 hover:bg-gray-100 rounded-lg">
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="px-5 py-5 space-y-4 overflow-y-auto flex-1">
+          {/* 카테고리 */}
+          <div>
+            <label className="text-xs font-semibold text-gray-700 mb-2 block">카테고리</label>
+            <div className="flex gap-2 mb-2">
+              {categories.length > 0 && (
+                <button type="button" onClick={() => setCatMode('existing')}
+                  className={`flex-1 py-1.5 rounded-lg text-sm border transition-colors ${catMode === 'existing' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}`}>
+                  기존 카테고리
+                </button>
+              )}
+              <button type="button" onClick={() => setCatMode('new')}
+                className={`flex-1 py-1.5 rounded-lg text-sm border transition-colors ${catMode === 'new' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}`}>
+                새 카테고리
+              </button>
+            </div>
+            {catMode === 'existing' ? (
+              <select value={selCat} onChange={e => setSelCat(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                {categories.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            ) : (
+              <input value={newCat} onChange={e => setNewCat(e.target.value)}
+                placeholder="새 카테고리 이름 (예: 보조배터리)"
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            )}
+          </div>
+
+          {/* 코드 접두사 + 개수 */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-gray-700 mb-1.5 block">코드 접두사</label>
+              <input
+                value={prefix}
+                onChange={e => setPrefix(e.target.value)}
+                placeholder="예: BAT, USB, TEN"
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-700 mb-1.5 block">개수</label>
+              <input
+                type="number" min={1} max={999}
+                value={count}
+                onChange={e => setCount(Math.max(1, Math.min(999, Number(e.target.value))))}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+
+          {/* 시작 번호 + 자릿수 */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-gray-700 mb-1.5 block">
+                시작 번호
+                {existingCodes.length > 0 && prefix.trim() && (
+                  <span className="ml-1.5 font-normal text-blue-500">자동 감지됨</span>
+                )}
+              </label>
+              <input
+                type="number" min={1}
+                value={startNum}
+                onChange={e => setStartNum(Math.max(1, Number(e.target.value)))}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-700 mb-1.5 block">번호 자릿수</label>
+              <select value={padLen} onChange={e => setPadLen(Number(e.target.value))}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <option value={1}>1자리 (1, 2, 3…)</option>
+                <option value={2}>2자리 (01, 02…)</option>
+                <option value={3}>3자리 (001, 002…)</option>
+                <option value={4}>4자리 (0001…)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* 미리보기 */}
+          {preview.length > 0 && (
+            <div className="bg-gray-50 rounded-xl p-3 border border-gray-200">
+              <p className="text-xs font-semibold text-gray-500 mb-2">
+                생성될 코드 미리보기 ({count}개)
+              </p>
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                {preview.map(c => (
+                  <span key={c}
+                    className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded text-xs font-mono">
+                    {c}
+                  </span>
+                ))}
+                {count > 50 && (
+                  <span className="px-2 py-0.5 text-gray-400 text-xs">
+                    … 외 {count - 50}개
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>
+          )}
+
+          <div className="flex gap-2 pt-1">
+            <button type="button" onClick={onClose}
+              className="flex-1 py-2 rounded-xl text-sm font-semibold bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors">
+              취소
+            </button>
+            <button type="submit" disabled={loading || !prefix.trim()}
+              className="flex-1 py-2 rounded-xl text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50 flex items-center justify-center gap-2">
+              {loading ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+              {count}개 추가
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ── Inventory ───────────────────────────────────────────────────────────────
 export default function Inventory() {
-  const { items, rentals } = useRental();
-  const [search, setSearch]         = useState('');
+  const { items, rentals, loadFromApi } = useRental();
+  const [search,     setSearch]     = useState('');
   const [showFilter, setShowFilter] = useState('all');
-  const [sortBy, setSortBy]         = useState('code');      // 'code' | 'count_asc' | 'count_desc'
-  const [codeStats, setCodeStats]   = useState({});          // { code: count }
+  const [sortBy,     setSortBy]     = useState('code');
+  const [codeStats,  setCodeStats]  = useState({});
+  const [addOpen,    setAddOpen]    = useState(false);
 
   useEffect(() => {
     fetch(`${API}/api/item-code-stats`)
       .then(r => r.json())
       .then(setCodeStats)
       .catch(() => {});
-  }, [rentals]);   // rentals 바뀌면 재집계
+  }, [rentals]);
 
   const rentedCodes = useMemo(() => getRentedCodes(rentals), [rentals]);
 
@@ -44,20 +259,11 @@ export default function Inventory() {
         count:      codeStats[code] ?? 0,
         lastRenter: getLastRenter(code, rentals),
       }));
-
-      // 추천 코드 = 대여 가능 + 누적 횟수 최소
       const available = enriched.filter(c => !c.rented);
       const recommended = available.length > 0
         ? available.reduce((a, b) => a.count <= b.count ? a : b).code
         : null;
-
-      return {
-        name,
-        codes: enriched,
-        total: codes.length,
-        available: available.length,
-        recommended,
-      };
+      return { name, codes: enriched, total: codes.length, available: available.length, recommended };
     }),
   [items, rentals, rentedCodes, codeStats]);
 
@@ -70,10 +276,8 @@ export default function Inventory() {
           || (showFilter === 'rented'    &&  c.rented);
         return matchSearch && matchFilter;
       });
-
       if (sortBy === 'count_asc')  codes = [...codes].sort((a, b) => a.count - b.count);
       if (sortBy === 'count_desc') codes = [...codes].sort((a, b) => b.count - a.count);
-
       return { ...cat, codes };
     }).filter(cat => cat.codes.length > 0 || !search),
   [categories, search, showFilter, sortBy]);
@@ -81,11 +285,39 @@ export default function Inventory() {
   const totalAll = categories.reduce((s, c) => s + c.total, 0);
   const availAll = categories.reduce((s, c) => s + c.available, 0);
 
+  async function handleDeleteCode(category, code) {
+    if (!window.confirm(`'${category}' 카테고리의 코드 '${code}'를 삭제할까요?`)) return;
+    try {
+      const res = await fetch(`${API}/api/items/remove-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ category, code }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        alert(d.detail || '삭제 실패');
+        return;
+      }
+      await loadFromApi();
+    } catch {
+      alert('서버 연결 실패');
+    }
+  }
+
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-gray-900">재고 관리</h2>
-        <p className="text-sm text-gray-500 mt-0.5">카테고리별 물품 재고 현황 · 코드별 대여 횟수</p>
+      <div className="flex items-start justify-between">
+        <div>
+          <h2 className="text-xl font-bold text-gray-900">재고 관리</h2>
+          <p className="text-sm text-gray-500 mt-0.5">카테고리별 물품 재고 현황 · 코드별 대여 횟수</p>
+        </div>
+        <button
+          onClick={() => setAddOpen(true)}
+          className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded-xl hover:bg-blue-700 transition-colors"
+        >
+          <Plus size={15} />
+          물품 추가
+        </button>
       </div>
 
       {/* 요약 */}
@@ -137,16 +369,36 @@ export default function Inventory() {
         </div>
       ) : (
         <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {filtered.map(cat => <CategoryCard key={cat.name} cat={cat} />)}
+          {filtered.map(cat => (
+            <CategoryCard
+              key={cat.name}
+              cat={cat}
+              onAddCode={() => setAddOpen(true)}
+              onDeleteCode={handleDeleteCode}
+            />
+          ))}
         </div>
+      )}
+
+      {addOpen && (
+        <AddItemModal
+          categories={Object.keys(items)}
+          itemsMap={items}
+          onClose={() => setAddOpen(false)}
+          onSuccess={async () => {
+            setAddOpen(false);
+            await loadFromApi();
+          }}
+        />
       )}
     </div>
   );
 }
 
-function CategoryCard({ cat }) {
+// ── CategoryCard ─────────────────────────────────────────────────────────────
+function CategoryCard({ cat, onDeleteCode }) {
   const { name, codes, total, available, recommended } = cat;
-  const pct     = total > 0 ? Math.round((available / total) * 100) : 0;
+  const pct      = total > 0 ? Math.round((available / total) * 100) : 0;
   const maxCount = Math.max(...codes.map(c => c.count), 1);
 
   return (
@@ -197,6 +449,7 @@ function CategoryCard({ cat }) {
                 {...item}
                 isRecommended={item.code === recommended}
                 maxCount={maxCount}
+                onDelete={() => onDeleteCode(name, item.code)}
               />
             ))}
           </div>
@@ -216,10 +469,13 @@ function CategoryCard({ cat }) {
   );
 }
 
-function CodeChip({ code, rented, count, lastRenter, isRecommended, maxCount }) {
+// ── CodeChip ─────────────────────────────────────────────────────────────────
+function CodeChip({ code, rented, count, lastRenter, isRecommended, maxCount, onDelete }) {
   const [tooltip, setTooltip] = useState(null);
+  const [hover,   setHover]   = useState(false);
 
   function handleEnter(e) {
+    setHover(true);
     if (!lastRenter) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const above = rect.top > 180;
@@ -230,13 +486,18 @@ function CodeChip({ code, rented, count, lastRenter, isRecommended, maxCount }) 
     });
   }
 
+  function handleLeave() {
+    setHover(false);
+    setTooltip(null);
+  }
+
   const barPct = maxCount > 0 ? Math.round((count / maxCount) * 100) : 0;
 
   return (
     <>
       <div
         className={`
-          inline-flex flex-col px-2 py-1.5 rounded-lg text-xs font-mono font-medium
+          relative inline-flex flex-col px-2 py-1.5 rounded-lg text-xs font-mono font-medium
           border cursor-default transition-colors min-w-[72px]
           ${isRecommended
             ? 'bg-blue-50 text-blue-700 border-blue-400 ring-1 ring-blue-300'
@@ -245,8 +506,19 @@ function CodeChip({ code, rented, count, lastRenter, isRecommended, maxCount }) 
               : 'bg-emerald-50 text-emerald-700 border-emerald-200'}
         `}
         onMouseEnter={handleEnter}
-        onMouseLeave={() => setTooltip(null)}
+        onMouseLeave={handleLeave}
       >
+        {/* 삭제 버튼 — hover 시만 표시 */}
+        {hover && !rented && (
+          <button
+            onClick={e => { e.stopPropagation(); onDelete(); }}
+            title="코드 삭제"
+            className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-red-500 text-white flex items-center justify-center hover:bg-red-600 z-10"
+          >
+            <X size={9} />
+          </button>
+        )}
+
         <div className="flex items-center gap-1">
           {isRecommended
             ? <Star size={10} className="text-blue-500 shrink-0" />
@@ -254,6 +526,7 @@ function CodeChip({ code, rented, count, lastRenter, isRecommended, maxCount }) 
           }
           <span className="truncate">{code}</span>
         </div>
+
         {/* 대여 횟수 바 */}
         <div className="mt-1.5 space-y-0.5">
           <div className="h-1 bg-black/10 rounded-full overflow-hidden w-full">

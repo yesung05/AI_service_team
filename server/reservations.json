@@ -1,0 +1,42 @@
+[
+  {
+    "name": "조예성",
+    "student_id": "20241519",
+    "department": "인공지능소프트웨어학과",
+    "email": "jyslove05@gmail.com",
+    "date": "오늘",
+    "hour": 15,
+    "slot_id": "오늘-15-p4qq",
+    "created_at": "2026-06-11T11:09:09"
+  },
+  {
+    "name": "조예성",
+    "student_id": "20241519",
+    "department": "인공지능소프트웨어학과",
+    "email": "jyslove05@gmail.com",
+    "date": "2023-10-26",
+    "hour": 15,
+    "slot_id": "20231026-15-5ght",
+    "created_at": "2026-06-11T11:15:47"
+  },
+  {
+    "name": "조예성",
+    "student_id": "20241519",
+    "department": "인공지능소프트웨어학과",
+    "email": "jyslove05@gmail.com",
+    "date": "2026-06-11",
+    "hour": 15,
+    "slot_id": "20260611-15-er6h",
+    "created_at": "2026-06-11T11:24:15"
+  },
+  {
+    "name": "조예성",
+    "student_id": "20241519",
+    "department": "인공지능소프트웨어학과",
+    "email": "jyslove05@dongyang.ac.kr",
+    "date": "2026-06-12",
+    "hour": 9,
+    "slot_id": "20260612-09-4xx2",
+    "created_at": "2026-06-11T11:52:28"
+  }
+]

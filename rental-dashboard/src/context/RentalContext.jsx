@@ -37,22 +37,14 @@ export function RentalProvider({ children }) {
 
   const loadFromApi = useCallback(async () => {
     try {
-      const [r, i, m, p, ll, rej, s] = await Promise.all([
-        apiFetch('/rentals'),
-        apiFetch('/items'),
-        apiFetch('/managers'),
-        apiFetch('/pending'),
-        apiFetch('/late-list'),
-        apiFetch('/rejected'),
-        apiFetch('/settings'),
-      ]);
-      setRentals(r);
-      setItems(i);
-      setManagers(m);
-      setPendingRentals(p);
-      setLateList(ll);
-      setRejectedLog(rej);
-      setAutoApprove(s.auto_approve ?? false);
+      const d = await apiFetch('/init-data');
+      setRentals(d.rentals);
+      setItems(d.items);
+      setManagers(d.managers);
+      setPendingRentals(d.pending);
+      setLateList(d.lateList);
+      setRejectedLog(d.rejected);
+      setAutoApprove(d.settings.auto_approve ?? false);
       setUseApi(true);
     } catch (e) {
       console.warn('API 연결 실패:', e.message);

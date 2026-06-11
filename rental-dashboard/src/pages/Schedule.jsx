@@ -59,6 +59,7 @@ export default function Schedule() {
           <h2 className="text-xl font-bold text-gray-900">당직 시간표</h2>
           <p className="text-sm text-gray-500 mt-0.5">
             요일별 담당자를 지정하면 승인 창에서 해당 담당자가 먼저 표시됩니다.
+            저장 시 엑셀 책임자 시트(B열)에도 자동으로 반영됩니다.
           </p>
         </div>
         <button

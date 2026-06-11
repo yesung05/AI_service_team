@@ -12,6 +12,8 @@ import LateList from './pages/LateList';
 import Schedule from './pages/Schedule';
 import Settings from './pages/Settings';
 import RentalControl from './pages/RentalControl';
+import ExcelEditor from './pages/ExcelEditor';
+import Reservations from './pages/Reservations';
 
 export default function App() {
   return (
@@ -28,6 +30,8 @@ export default function App() {
             <Route path="/late" element={<LateList />} />
             <Route path="/rental-control" element={<RentalControl />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/excel-editor" element={<ExcelEditor />} />
+            <Route path="/reservations" element={<Reservations />} />
             <Route path="/webhook" element={<WebhookDebug />} />
           </Routes>
         </Layout>

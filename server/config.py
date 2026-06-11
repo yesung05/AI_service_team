@@ -1,4 +1,7 @@
 import os
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 # Path to the Excel file
 # 저장소 구조 기준 상대경로로 계산 → PC/드라이브가 바뀌어도 동작 (D:, I: 무관).
@@ -40,3 +43,6 @@ ZAPIER_WEEKLY_WEBHOOK = os.environ.get(
     "ZAPIER_WEEKLY_WEBHOOK",
     "https://hooks.zapier.com/hooks/catch/26788077/4bpsz4k/",
 )
+
+# OpenAI API 키 (물품 번호 카메라 인식용)
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")

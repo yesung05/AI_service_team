@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, Package, ClipboardList, History, AlertTriangle, Webhook, Clock, CalendarDays, Settings as SettingsIcon, Menu, PowerOff } from 'lucide-react';
+import { LayoutDashboard, Package, ClipboardList, History, AlertTriangle, Webhook, Clock, CalendarDays, Settings as SettingsIcon, Menu, PowerOff, TableProperties, CalendarClock } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useRental } from '../context/RentalContext';
 
@@ -12,6 +12,8 @@ const navItems = [
   { to: '/schedule', label: '당직 시간표', icon: CalendarDays },
   { to: '/late', label: '지각 관리', icon: Clock },
   { to: '/rental-control', label: '대여 제어', icon: PowerOff },
+  { to: '/reservations', label: '방문 예약', icon: CalendarClock },
+  { to: '/excel-editor',  label: 'Excel 편집', icon: TableProperties },
   { to: '/settings', label: '설정', icon: SettingsIcon },
   { to: '/webhook', label: '웹훅 설정', icon: Webhook },
 ];

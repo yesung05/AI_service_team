@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { X, Package, DollarSign, IdCard, User, CheckCircle, XCircle } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { X, Package, DollarSign, IdCard, User, CheckCircle, XCircle, Camera, ScanLine, Loader2, RotateCcw } from 'lucide-react';
 import { useRental, getRentalItems } from '../context/RentalContext';
 
 const DEPOSIT_OPTIONS = [
@@ -8,6 +8,17 @@ const DEPOSIT_OPTIONS = [
   { value: '0',     label: '없음' },
 ];
 const ID_OPTIONS = ['운전면허증', '주민등록증', '학생증', '기타'];
+
+/** 모든 대여 이력에서 코드별 누적 사용 횟수 계산 */
+function getCodeCounts(rentals) {
+  const counts = {};
+  for (const r of rentals) {
+    [r.itemCode1, r.itemCode2, r.itemCode3, r.itemCode4]
+      .filter(Boolean)
+      .forEach(c => { counts[c] = (counts[c] ?? 0) + 1; });
+  }
+  return counts;
+}
 
 /** 현재 대여 중인 코드 집합 */
 function getRentedCodes(rentals) {
@@ -79,6 +90,7 @@ function getAvailableCodes(itemName, items, rentedCodes) {
 export default function ApprovalModal({ rental, onApprove, onReject, onClose }) {
   const { items, rentals, managers, lateList } = useRental();
   const rentedCodes = getRentedCodes(rentals);
+  const codeCounts  = getCodeCounts(rentals);
 
   // 오늘 당직자 조회 → 드롭다운 맨 위로 정렬
   const [sortedManagers, setSortedManagers] = useState(managers);
@@ -124,9 +136,98 @@ export default function ApprovalModal({ rental, onApprove, onReject, onClose }) 
   const [manager, setManager] = useState('');
   const [codes, setCodes] = useState({ itemCode1: '', itemCode2: '', itemCode3: '', itemCode4: '' });
   const [rejectReason, setRejectReason] = useState('');
+  const [scanSlot, setScanSlot] = useState(null);
+  const [streaming, setStreaming] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  const [scanResult, setScanResult] = useState('');
+  const [scanError, setScanError] = useState('');
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+
+  // 컴포넌트 언마운트 시 스트림 정리
+  useEffect(() => {
+    return () => { streamRef.current?.getTracks().forEach(t => t.stop()); };
+  }, []);
 
   function setCode(slot, val) {
     setCodes(prev => ({ ...prev, [`itemCode${slot}`]: val }));
+  }
+
+  async function openScanner(slot) {
+    setScanSlot(slot);
+    setScanResult('');
+    setScanError('');
+    // 모달이 렌더된 뒤 카메라 시작
+    setTimeout(() => startCamera(), 100);
+  }
+
+  function closeScanner() {
+    stopCamera();
+    setScanSlot(null);
+    setScanResult('');
+    setScanError('');
+  }
+
+  async function startCamera() {
+    setScanError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+      streamRef.current = stream;
+      if (videoRef.current) videoRef.current.srcObject = stream;
+      setStreaming(true);
+    } catch {
+      setScanError('카메라 접근 권한이 없습니다. 브라우저 설정을 확인하세요.');
+    }
+  }
+
+  function stopCamera() {
+    streamRef.current?.getTracks().forEach(t => t.stop());
+    streamRef.current = null;
+    setStreaming(false);
+  }
+
+  async function captureAndRecognize() {
+    if (!videoRef.current || !streaming) return;
+    setCapturing(true);
+    setScanError('');
+    setScanResult('');
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = videoRef.current.videoWidth;
+      canvas.height = videoRef.current.videoHeight;
+      canvas.getContext('2d').drawImage(videoRef.current, 0, 0);
+      const base64 = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+
+      const slotName = itemSlots.find(s => s.slot === scanSlot)?.name || '';
+      const validCodes = getAvailableCodes(slotName, items, rentedCodes);
+
+      const res = await fetch('/api/scan-item-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: base64, valid_codes: validCodes }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || '인식 실패');
+
+      if (data.code) {
+        setScanResult(data.code);
+      } else {
+        setScanError('코드를 인식하지 못했습니다. 라벨이 잘 보이게 다시 시도해주세요.');
+      }
+    } catch (e) {
+      setScanError(e.message || '오류가 발생했습니다.');
+    } finally {
+      setCapturing(false);
+    }
+  }
+
+  function applyResult() {
+    if (scanResult && scanSlot) {
+      setCode(scanSlot, scanResult);
+      closeScanner();
+    }
   }
 
   function handleApprove() {
@@ -210,6 +311,12 @@ export default function ApprovalModal({ rental, onApprove, onReject, onClose }) 
             <div className="space-y-2.5">
               {itemSlots.map(({ slot, name }) => {
                 const available = getAvailableCodes(name, items, rentedCodes);
+                // 추천 코드: 대여 가능 중 누적 횟수 최소
+                const recommended = available.length > 0
+                  ? available.reduce((a, b) =>
+                      (codeCounts[a] ?? 0) <= (codeCounts[b] ?? 0) ? a : b)
+                  : null;
+                const selectedCode = codes[`itemCode${slot}`];
                 return (
                   <div key={slot} className="flex items-center gap-2.5">
                     <div className="flex-1 flex items-center gap-2 bg-blue-50 rounded-lg px-3 py-2 min-w-0">
@@ -218,17 +325,36 @@ export default function ApprovalModal({ rental, onApprove, onReject, onClose }) 
                       <span className="text-xs text-blue-400 ml-auto shrink-0">물품{slot}</span>
                     </div>
                     {mode === 'approve' && (
-                      <select
-                        value={codes[`itemCode${slot}`]}
-                        onChange={e => setCode(slot, e.target.value)}
-                        className="w-32 px-2 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white shrink-0"
-                      >
-                        <option value="">코드 선택</option>
-                        {available.length === 0
-                          ? <option disabled value="">재고 없음</option>
-                          : available.map(c => <option key={c} value={c}>{c}</option>)
-                        }
-                      </select>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openScanner(slot)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-gray-100 text-gray-600 hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                        >
+                          <Camera size={12} />
+                          카메라 스캔
+                        </button>
+                        <select
+                          value={selectedCode}
+                          onChange={e => setCode(slot, e.target.value)}
+                          className="w-32 px-2 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+                        >
+                          <option value="">코드 선택</option>
+                          {available.length === 0
+                            ? <option disabled value="">재고 없음</option>
+                            : available.map(c => (
+                                <option key={c} value={c}>
+                                  {c === recommended ? `★ ${c}` : c}
+                                </option>
+                              ))
+                          }
+                        </select>
+                        {recommended && (
+                          <span className="text-xs text-blue-500 font-semibold">
+                            ★ 추천 {recommended} ({codeCounts[recommended] ?? 0}회)
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
@@ -320,6 +446,131 @@ export default function ApprovalModal({ rental, onApprove, onReject, onClose }) 
             )}
           </div>
         </div>
+
+        {scanSlot && (
+          <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl overflow-hidden">
+
+              {/* 헤더 */}
+              <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200">
+                <div>
+                  <p className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                    <ScanLine size={16} className="text-blue-600" />
+                    물품 번호 카메라 인식
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    물품{scanSlot} — {itemSlots.find(s => s.slot === scanSlot)?.name}
+                  </p>
+                </div>
+                <button onClick={closeScanner} className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors">
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+
+                {/* 카메라 뷰 */}
+                <div className="relative rounded-xl overflow-hidden bg-black aspect-video">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover"
+                    style={{ display: streaming ? 'block' : 'none' }}
+                  />
+                  {/* 스캔 가이드라인 */}
+                  {streaming && (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                      <div className="border-2 border-blue-400 rounded-lg w-56 h-14 opacity-80" />
+                    </div>
+                  )}
+                  {/* 카메라 대기 화면 */}
+                  {!streaming && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
+                      <Camera size={32} className="text-gray-500" />
+                      <p className="text-gray-400 text-sm">카메라 대기 중...</p>
+                    </div>
+                  )}
+                  {/* 캡처 중 오버레이 */}
+                  {capturing && (
+                    <div className="absolute inset-0 bg-white/70 flex flex-col items-center justify-center gap-2">
+                      <Loader2 size={28} className="text-blue-600 animate-spin" />
+                      <p className="text-sm font-semibold text-blue-700">AI 분석 중...</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* 오류 메시지 */}
+                {scanError && (
+                  <p className="text-xs text-red-600 bg-red-50 rounded-lg px-3 py-2">{scanError}</p>
+                )}
+
+                {/* 인식 결과 */}
+                {scanResult && (
+                  <div className="flex items-center gap-3 bg-green-50 border border-green-200 rounded-xl px-4 py-3">
+                    <CheckCircle size={18} className="text-green-600 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs text-green-600 font-semibold">인식 완료</p>
+                      <p className="text-base font-bold text-gray-900 tracking-wide">{scanResult}</p>
+                    </div>
+                  </div>
+                )}
+
+                {/* 버튼 영역 */}
+                {!scanResult ? (
+                  <div className="flex gap-2">
+                    {!streaming ? (
+                      <button
+                        type="button"
+                        onClick={startCamera}
+                        className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors flex items-center justify-center gap-1.5"
+                      >
+                        <Camera size={14} /> 카메라 시작
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={captureAndRecognize}
+                        disabled={capturing}
+                        className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-1.5"
+                      >
+                        {capturing
+                          ? <><Loader2 size={14} className="animate-spin" /> 분석 중...</>
+                          : <><Camera size={14} /> 촬영 &amp; 인식</>
+                        }
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={closeScanner}
+                      className="px-4 py-2.5 rounded-xl bg-gray-100 text-gray-700 text-sm font-medium hover:bg-gray-200 transition-colors"
+                    >
+                      닫기
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setScanResult(''); setScanError(''); }}
+                      className="flex-1 py-2.5 rounded-xl bg-gray-100 text-gray-700 text-sm font-medium hover:bg-gray-200 transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <RotateCcw size={14} /> 다시 찍기
+                    </button>
+                    <button
+                      type="button"
+                      onClick={applyResult}
+                      className="flex-1 py-2.5 rounded-xl bg-green-600 text-white text-sm font-semibold hover:bg-green-700 transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <CheckCircle size={14} /> 적용하기
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 버튼 */}
         <div className="px-5 pb-5 pt-2 flex gap-2 border-t border-gray-100 shrink-0">

@@ -309,150 +309,83 @@ REVIEW | 이유 한 문장
 
 ---
 
-## 3. 연체 2·3단계 통합 알림 (09:00 — Zap 1개)
+## 3. 연체 1·2·3단계 통합 (Zap 1개)
 
-2단계(1~3일 초과)와 3단계(3일+ 초과)를 **하나의 Zap**으로 처리.  
-루프 안에서 `stage` 값으로 **Paths 분기** → 각 경로에 다른 ChatGPT 프롬프트 적용.
+**서버가 직접 Zapier로 POST** — 매일 6시 이메일과 동일한 방식.
 
+| 시각 | 서버 동작 |
+|------|---------|
+| 18:40 | 1단계 대상자 → POST |
+| 09:00 | 2·3단계 대상자 → POST |
+| 즉시 전송 버튼 | 선택 단계 → POST |
+
+POST 주소: `https://hooks.zapier.com/hooks/catch/26788077/4bktjsp/`
+
+POST 형식 (매일 6시 이메일과 동일):
+```json
+{
+  "recipients": [
+    { "rental_id":6,  "stage":1, "name":"홍길동", "email":"...", "items":"보조배터리", "deadline":"06/03 18:30", "days_overdue":0.2 },
+    { "rental_id":12, "stage":2, "name":"이영희", "email":"...", "items":"축구공",    "deadline":"06/01 18:30", "days_overdue":2.1 },
+    { "rental_id":13, "stage":3, "name":"김철수", "email":"...", "items":"야구공",    "deadline":"05/29 18:30", "days_overdue":5.1 }
+  ]
+}
 ```
-Loop (1명씩)
-  ├─ Path A: stage = 2 → ChatGPT (2단계 프롬프트) → 이메일 → mark-sent
-  └─ Path B: stage = 3 → ChatGPT (3단계 프롬프트) → 이메일 → mark-sent
-```
-
-### Step 1 — Trigger: Schedule
-
-| 항목 | 값 |
-|------|-----|
-| App | Schedule by Zapier |
-| Event | Every Day |
-| Time | 09:00 |
 
 ---
 
-### Step 2 — 2·3단계 대상자 조회
+### Zap 구성
 
-| 항목 | 값 |
-|------|-----|
-| App | Webhooks by Zapier |
-| Event | GET |
-| URL | `https://home.dmuce-stu.kr/api/escalation/pending-multi` |
+**Trigger:** Webhooks by Zapier — Catch Hook  
+(URL: `https://hooks.zapier.com/hooks/catch/26788077/4bktjsp/`)
 
-> **반환값 예시:**
-> ```json
-> [
->   { "rental_id":6, "stage":2, "name":"홍길동", "email":"...", "items":"보조배터리", "days_overdue":1.5 },
->   { "rental_id":9, "stage":3, "name":"이영희", "email":"...", "items":"축구공",    "days_overdue":4.2 }
-> ]
-> ```
+**Looping by Zapier:** `recipients` 배열 루프 (매일 6시 이메일과 동일)
 
----
-
-### Step 3 — Filter (대상자 없으면 중단)
-
-| 항목 | 값 |
-|------|-----|
-| App | Filter by Zapier |
-| 조건 | Step 2 응답이 비어있지 않음 |
-
----
-
-### Step 4 — Looping
-
-| 항목 | 값 |
-|------|-----|
-| App | Looping by Zapier |
-| Event | Create Loop from Line Items |
-
-**Line Items 매핑:**
-
-| Looping 필드 | 매핑값 |
-|-------------|--------|
-| `rental_id`  | Step 2 > `rental_id` (전체 배열) |
-| `stage`      | Step 2 > `stage` (전체 배열) |
-| `name`       | Step 2 > `name` (전체 배열) |
-| `email`      | Step 2 > `email` (전체 배열) |
-| `items`      | Step 2 > `items` (전체 배열) |
-| `deadline`   | Step 2 > `deadline` (전체 배열) |
-| `days_overdue` | Step 2 > `days_overdue` (전체 배열) |
-
----
-
-### Step 5 — Paths by Zapier (루프 안)
+**Paths by Zapier (루프 안):**
 
 | Path | 조건 |
 |------|------|
-| **Path A** | Loop > `stage` **Exactly Matches** `2` |
-| **Path B** | Loop > `stage` **Exactly Matches** `3` |
+| Path A | Loop > `stage` Exactly Matches `1` |
+| Path B | Loop > `stage` Exactly Matches `2` |
+| Path C | Loop > `stage` Exactly Matches `3` |
 
----
-
-#### Path A — 2단계 (1~3일 초과)
-
-**Step A1 — ChatGPT**
-
-| 항목 | 값 |
-|------|-----|
-| App | ChatGPT |
-| Model | gpt-4o-mini |
-
-**System Prompt:**
+각 Path:
 ```
-너는 대학 총학생회 물품 대여 서비스 안내 AI야.
+ChatGPT (단계별 프롬프트)
+    ↓
+Formatter > Parse JSON
+    ↓
+이메일 발송 (to: Loop>email, subject/body: Parse 결과)
+    ↓
+POST /api/escalation/mark-sent
+  { rental_id: Loop>rental_id, stage: Loop>stage }
+```
+
+**Path A System Prompt (1단계):**
+```
+너는 동양미래대학교 한울타리 총학생회 빌려드립니다 서비스 안내 AI야.
+1단계 연체 알림 이메일을 작성해.
+톤: 친절하고 부드럽게. 혹시 깜빡하셨는지 묻는 느낌.
+제목은 공적이고 명확하게 작성해.
+물품명에서 괄호와 그 안의 내용은 제거해. 예) 보조배터리 (CType-2) → 보조배터리
+반납 기한이 경과된 사실을 본문에 명확히 명시해. 예: 반납 기한은 {deadline} 까지였습니다만 아직 반납이 확인되지 않아 안내드립니다.
+마크다운 양식은 사용하지 마. 개행은 \n으로 표시해.
 반드시 아래 JSON 형식으로만 답해. 코드블록 없이 순수 JSON만.
 {"subject": "이메일 제목", "body": "이메일 본문"}
-톤: 정중하지만 단호하게. 즉각적인 반납을 요청하는 느낌.
 ```
-**User Message:** `이름:{Loop>name} 물품:{Loop>items} 기한:{Loop>deadline} 초과:{Loop>days_overdue}일`
 
-**Step A2 — Formatter > Parse JSON** (Input: Step A1 응답)
-
-**Step A3 — 이메일 발송**
-
-| Key | Value |
-|-----|-------|
-| `to` | Loop > `email` |
-| `subject` | Step A2 > `subject` |
-| `body` | Step A2 > `body` |
-
-**Step A4 — mark-sent**
-
-| Key | Value |
-|-----|-------|
-| `rental_id` | Loop > `rental_id` |
-| `stage` | `2` |
-
----
-
-#### Path B — 3단계 (3일+ 초과)
-
-**Step B1 — ChatGPT**
-
-**System Prompt:**
+**Path B System Prompt (2단계):**
 ```
-너는 대학 총학생회 물품 대여 서비스 안내 AI야.
-반드시 아래 JSON 형식으로만 답해. 코드블록 없이 순수 JSON만.
-{"subject": "이메일 제목", "body": "이메일 본문"}
-톤: 공식적이고 엄중하게. 미반납 지속 시 서비스 이용 제한 예정임을 명시.
+톤: 정중하지만 단호하게. 즉각적인 반납 요청.
 ```
-**User Message:** `이름:{Loop>name} 물품:{Loop>items} 기한:{Loop>deadline} 초과:{Loop>days_overdue}일`
 
-**Step B2 — Formatter > Parse JSON** (Input: Step B1 응답)
+**Path C System Prompt (3단계):**
+```
+톤: 공식적이고 엄중하게. 서비스 이용 제한 예정 명시.
+```
 
-**Step B3 — 이메일 발송**
-
-| Key | Value |
-|-----|-------|
-| `to` | Loop > `email` |
-| `subject` | Step B2 > `subject` |
-| `body` | Step B2 > `body` |
-
-**Step B4 — mark-sent**
-
-| Key | Value |
-|-----|-------|
-| `rental_id` | Loop > `rental_id` |
-| `stage` | `3` |
+**User Message (공통):**
+`이름:{Loop>name} 물품:{Loop>items} 기한:{Loop>deadline} 초과:{Loop>days_overdue}일`
 
 ---
 
